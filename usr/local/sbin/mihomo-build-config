@@ -1334,7 +1334,17 @@ def _v3_fetch(url: str, tmp: pathlib.Path, *, subscription=False) -> None:
                    check=True, stderr=subprocess.DEVNULL)
 
 
-def _build_v3(proxies, data, rules):
+_SMART_NODE_RE = re.compile(r"\bsmart node\b", re.IGNORECASE)
+
+
+def _smart_proxy_names(proxies):
+    """Names of subscription rows marked "smart node" (name suffix set by sub)."""
+    return [p["name"] for p in proxies if _SMART_NODE_RE.search(p["name"])]
+
+
+def _build_v3(proxies, data, rules, smart=()):
+    # smart: smart-node names in subscription order. Used only when the
+    # subscription holds no cascade node at all (client without a cascade block).
     nodes = data["cascade-nodes"]
     members = {node: [] for node in nodes}
     for proxy in proxies:
@@ -1348,6 +1358,10 @@ def _build_v3(proxies, data, rules):
     for node in sorted(nodes):
         if not members[node]:
             print(f"cascade v3: node {node} missing from subscription", file=sys.stderr)
+    smart_mode = bool(smart) and not any(members.values())
+    if smart_mode:
+        print("cascade v3: no cascade nodes in subscription, services routed via "
+              f"smart nodes ({len(data['cascade-services'])})", file=sys.stderr)
     blocks = []
     groups = set()
 
@@ -1366,7 +1380,8 @@ def _build_v3(proxies, data, rules):
                       + "".join("      - " + json.dumps(n, ensure_ascii=False) + "\n" for n in names))
 
     for service, ids in sorted(data["cascade-services"].items()):
-        emit(service, [name for node in ids for name in members[node]])
+        emit(service, list(smart) if smart_mode
+             else [name for node in ids for name in members[node]])
     for node in sorted(data.get("cascade-probes", [])):
         emit("node-" + node, members[node], probe=True)
 
@@ -1480,9 +1495,11 @@ def _main_v3() -> int:
             else:
                 safe_proxies.append(proxy)
         proxies = safe_proxies
+        # Subscription order is the smart-fallback order: take it before the sort.
+        smart = _smart_proxy_names(proxies)
         proxies.sort(key=lambda p: p["name"])
         _check_node_floor(len(proxies))
-        generated, groups = _build_v3(proxies, data, rules)
+        generated, groups = _build_v3(proxies, data, rules, smart)
         base = _strip_v3_orphan_listeners(BASE_CFG.read_text(encoding="utf-8"), groups)
         state = json.dumps({"node_count": len(proxies), "contract": 3,
                             "generation": data["cascade-generation"]}) + "\n"
