@@ -370,7 +370,7 @@ def _parse_vless_uri(uri: str) -> Optional[Dict[str, Any]]:
     return out
 
 
-def _decode_subscription_proxies(raw: bytes) -> List[Dict[str, Any]]:
+def _decode_subscription_proxies(raw: bytes, dedupe: bool = True) -> List[Dict[str, Any]]:
     """Сырой ответ подписки -> список Clash proxy dict.
 
     Принимает оба формата: голые vless:// строки или base64-encoded блок
@@ -400,9 +400,10 @@ def _decode_subscription_proxies(raw: bytes) -> List[Dict[str, Any]]:
         proxy = _parse_vless_uri(line)
         if not proxy:
             continue
-        if proxy["name"] in seen_names:
-            continue
-        seen_names.add(proxy["name"])
+        if dedupe:
+            if proxy["name"] in seen_names:
+                continue
+            seen_names.add(proxy["name"])
         proxies.append(proxy)
     return proxies
 
@@ -1491,12 +1492,15 @@ def _main_v3() -> int:
             _v3_fetch(_read_subscription_url(), sub_tmp, subscription=True)
         except (OSError, subprocess.CalledProcessError):
             raise _CascadeContractError("cannot download subscription") from None
-        proxies = _decode_subscription_proxies(sub_tmp.read_bytes())
+        sub_raw = sub_tmp.read_bytes()
+        proxies = _decode_subscription_proxies(sub_raw)
         if not proxies:
             raise _CascadeContractError("subscription contains no vless proxies")
         reserved = {name.lower() for name in BUILTIN_POLICIES | data["cascade-services"].keys()
                     | {"node-" + node for node in data.get("cascade-probes", [])}}
-        cascade_seen = _has_cascade_row(proxies, data)
+        # Decided on the original rows: before the name dedup and the reserved filter.
+        cascade_seen = _has_cascade_row(
+            _decode_subscription_proxies(sub_raw, dedupe=False), data)
         safe_proxies = []
         for proxy in proxies:
             if proxy["name"].lower() in reserved:

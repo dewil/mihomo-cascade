@@ -298,6 +298,17 @@ class SmartFallback(Base):
         self.assertNotIn('routed via smart nodes', r.stderr)
         self.assert_all_rejected(cfg)
 
+    def test_FR_SMARTFB_04_duplicate_name_cascade_row_still_counts_as_cascade_present(self):
+        """FR-SMARTFB-04: a cascade row sharing a name with an earlier row (dropped by the
+        name dedup) still means "cascade present" -> bytes equal to the base builder."""
+        sub = [('ru.example', 'RU smart node'), (CASCADE_HOSTS['de21'], 'RU smart node')]
+        r, _, text, cfg = self.build(sub)
+        ref_r, ref_text, _ = self.reference(sub)
+        self.assertEqual(ref_text, text)
+        self.assertEqual(ref_r.stderr, r.stderr)
+        self.assertNotIn('routed via smart nodes', r.stderr)
+        self.assert_all_rejected(cfg)
+
     def test_FR_SMARTFB_09_valid_yaml_references_and_deterministic(self):
         """FR-SMARTFB-09: valid YAML, every group member resolves, rebuild is a no-op."""
         _, base, text, cfg = self.build(SMART_SUB, local=[UDP_RULE])
