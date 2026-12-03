@@ -1342,9 +1342,17 @@ def _smart_proxy_names(proxies):
     return [p["name"] for p in proxies if _SMART_NODE_RE.search(p["name"])]
 
 
+def _has_cascade_row(proxies, data):
+    """True if any row (even one later skipped) matches a cascade-node selector."""
+    return any(selector["server"].lower() == proxy["server"].lower()
+               and ("port" not in selector or selector["port"] == proxy["port"])
+               for proxy in proxies for selector in data["cascade-nodes"].values())
+
+
 def _build_v3(proxies, data, rules, smart=()):
     # smart: smart-node names in subscription order. Used only when the
-    # subscription holds no cascade node at all (client without a cascade block).
+    # subscription holds no cascade node at all (client without a cascade block);
+    # the caller decides that on the unfiltered subscription.
     nodes = data["cascade-nodes"]
     members = {node: [] for node in nodes}
     for proxy in proxies:
@@ -1358,7 +1366,7 @@ def _build_v3(proxies, data, rules, smart=()):
     for node in sorted(nodes):
         if not members[node]:
             print(f"cascade v3: node {node} missing from subscription", file=sys.stderr)
-    smart_mode = bool(smart) and not any(members.values())
+    smart_mode = bool(smart)
     if smart_mode:
         print("cascade v3: no cascade nodes in subscription, services routed via "
               f"smart nodes ({len(data['cascade-services'])})", file=sys.stderr)
@@ -1488,6 +1496,7 @@ def _main_v3() -> int:
             raise _CascadeContractError("subscription contains no vless proxies")
         reserved = {name.lower() for name in BUILTIN_POLICIES | data["cascade-services"].keys()
                     | {"node-" + node for node in data.get("cascade-probes", [])}}
+        cascade_seen = _has_cascade_row(proxies, data)
         safe_proxies = []
         for proxy in proxies:
             if proxy["name"].lower() in reserved:
@@ -1496,7 +1505,7 @@ def _main_v3() -> int:
                 safe_proxies.append(proxy)
         proxies = safe_proxies
         # Subscription order is the smart-fallback order: take it before the sort.
-        smart = _smart_proxy_names(proxies)
+        smart = [] if cascade_seen else _smart_proxy_names(proxies)
         proxies.sort(key=lambda p: p["name"])
         _check_node_floor(len(proxies))
         generated, groups = _build_v3(proxies, data, rules, smart)
