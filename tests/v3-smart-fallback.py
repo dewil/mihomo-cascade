@@ -32,8 +32,9 @@ UDP_RULE = ('AND,((NETWORK,UDP),(NOT,((DST-PORT,443))),(NOT,((DST-PORT,53))),'
 
 CASCADE_HOSTS = {'de21': 'de21.example', 'de147': 'de147.example'}
 NO_NODE_LOG = 'has no available node'
+# (N) = number of services moved to smart nodes (coordinator answer, 04.12).
 SMART_LOG_RE = re.compile(r'cascade v3: no cascade nodes in subscription, '
-                          r'services routed via smart nodes \(\d+\)')
+                          r'services routed via smart nodes \((\d+)\)')
 
 
 def vless(host, name):
@@ -125,6 +126,13 @@ SMART_SUB = [('ru.example', 'RU smart node'),
              ('plain1.example', 'RU2 plain node'),
              ('plain2.example', 'PL pl node')]
 SMART_NAMES = ['RU smart node', 'RU16 smart node', 'RU59 smart node']
+# Subscription order deliberately differs from name order, with plain rows between.
+ORDERED_SUB = [('z.example', 'ZZ smart node'),
+               ('p.example', 'PL plain node'),
+               ('m.example', 'MM smart node'),
+               ('q.example', 'QQ plain node'),
+               ('a.example', 'AA smart node')]
+ORDERED_SMART = ['ZZ smart node', 'MM smart node', 'AA smart node']
 
 
 class SmartFallback(Base):
@@ -134,7 +142,6 @@ class SmartFallback(Base):
         svc = self.svc_groups(cfg)
         self.assertEqual({'svc-de21', 'svc-de147'}, set(svc))
         in_config_order = [p['name'] for p in cfg['proxies'] if p['name'] in SMART_NAMES]
-        self.assertEqual(SMART_NAMES, sorted(SMART_NAMES))
         for n, g in svc.items():
             self.assertEqual('fallback', g['type'], n)
             self.assertEqual(SMART_NAMES, g['proxies'], n)
@@ -149,8 +156,21 @@ class SmartFallback(Base):
     def test_FR_SMARTFB_01_log_line_once(self):
         """FR-SMARTFB-01: one summary log line per build instead of per-service lines."""
         r, _, _, _ = self.build(SMART_SUB)
-        self.assertEqual(1, len(SMART_LOG_RE.findall(r.stderr)), r.stderr)
+        found = SMART_LOG_RE.findall(r.stderr)
+        self.assertEqual(['2'], found, r.stderr)  # (N) = 2 services (svc-de21, svc-de147)
+        self.assertNotIn(NO_NODE_LOG, r.stderr)
 
+    def test_FR_SMARTFB_01_order_is_subscription_order_not_sorted(self):
+        """FR-SMARTFB-01: fallback proxies follow subscription order (profile position matters)."""
+        _, _, _, cfg = self.build(ORDERED_SUB)
+        self.assertNotEqual(sorted(ORDERED_SMART), ORDERED_SMART)
+        svc = self.svc_groups(cfg)
+        self.assertEqual({'svc-de21', 'svc-de147'}, set(svc))
+        # NB: the builder sorts config['proxies'] by name (proxies.sort), so the
+        # expected order is the SUBSCRIPTION order, taken before that sort.
+        for n, g in svc.items():
+            self.assertEqual('fallback', g['type'], n)
+            self.assertEqual(ORDERED_SMART, g['proxies'], n)
     def test_FR_SMARTFB_01_s6_udp_rule_targets_smart_fallback(self):
         """FR-SMARTFB-01 (S-6): foreign-UDP local rule on svc-de147 hits the smart fallback."""
         _, _, _, cfg = self.build(SMART_SUB, local=[UDP_RULE])
@@ -287,11 +307,20 @@ class SmartFallback(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual(text, cfgfile.read_text())
         self.assertEqual(before, cfgfile.stat().st_mtime_ns, 'config rewritten without change')
+
+    def test_FR_SMARTFB_09_mihomo_t_validates_config(self):
+        """FR-SMARTFB-09: `mihomo -t` is mandatory when the binary is in PATH.
+
+        Without the binary the check is skipped explicitly (visible as SKIP);
+        the other FR-09 checks stay mandatory.
+        """
         mihomo = shutil.which('mihomo')
-        if mihomo:
-            t = subprocess.run([mihomo, '-t', '-d', str(base), '-f', str(cfgfile)],
-                               capture_output=True, text=True, timeout=60)
-            self.assertEqual(0, t.returncode, t.stdout + t.stderr)
+        if not mihomo:
+            self.skipTest('mihomo binary not in PATH: `mihomo -t` check NOT performed')
+        _, base, _, _ = self.build(SMART_SUB, local=[UDP_RULE])
+        t = subprocess.run([mihomo, '-t', '-d', str(base), '-f', str(base / 'config.yaml')],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, t.returncode, t.stdout + t.stderr)
 
 
 class RotGuard(unittest.TestCase):
