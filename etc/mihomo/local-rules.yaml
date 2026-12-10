@@ -10,7 +10,10 @@ rules:
   # рядом с зарубежным выходом (CASCADE-UDP-WEBRTC-LEAK, решение dwl 30.11.2026).
   # Политика - группа каскада v3; в legacy-режиме такой группы нет, поэтому
   # файл не раскатывать install.sh на установки со старым сборщиком (Feo).
-  - "AND,((NETWORK,UDP),(NOT,((DST-PORT,443))),(NOT,((DST-PORT,53))),(NOT,((DST-PORT,123))),(NOT,((GEOIP,LAN))),(NOT,((GEOIP,RU)))),svc-de147"
+  # Группа должна существовать в сборке (svc-* из cascade_services adm): при несуществующей
+  # сборщик пропускает правило ("local rule skipped, unknown policy") и утечка возвращается.
+  # svc-de234 - решение dwl 11.12.2026 (svc-de147/svc-se177 к этому времени исчезли).
+  - "AND,((NETWORK,UDP),(NOT,((DST-PORT,443))),(NOT,((DST-PORT,53))),(NOT,((DST-PORT,123))),(NOT,((GEOIP,LAN))),(NOT,((GEOIP,RU)))),svc-de234"
 
   # XMPP/GTalk port 5222: Google отключил endpoint, клиенты бесконечно ретраят
   # и засоряют warning-лог. Отвечаем REJECT, чтобы не висел timeout.
