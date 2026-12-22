@@ -12,8 +12,8 @@ rules:
   # файл не раскатывать install.sh на установки со старым сборщиком (Feo).
   # Группа должна существовать в сборке (svc-* из cascade_services adm): при несуществующей
   # сборщик пропускает правило ("local rule skipped, unknown policy") и утечка возвращается.
-  # svc-de234 - решение dwl 11.12.2026 (svc-de147/svc-se177 к этому времени исчезли).
-  - "AND,((NETWORK,UDP),(NOT,((DST-PORT,443))),(NOT,((DST-PORT,53))),(NOT,((DST-PORT,123))),(NOT,((GEOIP,LAN))),(NOT,((GEOIP,RU)))),svc-de234"
+  # svc-de249 - решение dwl 22.12.2026 (svc-de147, svc-se177 и svc-de234 исчезли).
+  - "AND,((NETWORK,UDP),(NOT,((DST-PORT,443))),(NOT,((DST-PORT,53))),(NOT,((DST-PORT,123))),(NOT,((GEOIP,LAN))),(NOT,((GEOIP,RU)))),svc-de249"
 
   # XMPP/GTalk port 5222: Google отключил endpoint, клиенты бесконечно ретраят
   # и засоряют warning-лог. Отвечаем REJECT, чтобы не висел timeout.
