@@ -503,6 +503,12 @@ if [ "$MODE" = "fresh" ]; then
   systemctl start mihomo
   echo "  -> mihomo запущен и включён в автозагрузку"
 else
+  # Юнит пропускает отказ сборщика, чтобы нода поднялась после перезагрузки.
+  # Ручное обновление так не должно: отказ виден сразу, работающий mihomo цел.
+  if ! /usr/local/sbin/mihomo-build-config; then
+    echo "  -> сборщик отказал, mihomo НЕ перезапущен и работает на прежнем конфиге" >&2
+    exit 1
+  fi
   systemctl restart mihomo
   echo "  -> mihomo перезапущен с новыми скриптами/конфигом"
 fi

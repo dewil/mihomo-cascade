@@ -251,13 +251,14 @@ else:
         self.assertRegex(result.stdout + result.stderr, r'(?i)(предупрежден|warn)')
         self.assertNotIn('SYNTHETIC_URL_MARKER', result.stdout + result.stderr)
 
-    def test_08_service_requires_builder_success(self):
+    def test_08_service_requires_config_when_builder_fails(self):
         unit = (ROOT / 'etc/systemd/system/mihomo.service').read_text()
         commands = re.findall(r'^ExecStartPre=(.*)$', unit, re.MULTILINE)
         builder_commands = [cmd for cmd in commands if 'mihomo-build-config' in cmd]
         self.assertTrue(builder_commands, 'service must run builder before startup')
-        for command in builder_commands:
-            self.assertNotIn('-', command.split('/')[0], 'systemd must not ignore builder exit status')
+        guard = '/usr/bin/test -s /etc/mihomo/config.yaml'
+        self.assertIn(guard, commands, 'service must not start without config.yaml')
+        self.assertGreater(commands.index(guard), commands.index(builder_commands[-1]))
 
 
 if __name__ == '__main__':

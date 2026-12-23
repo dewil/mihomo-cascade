@@ -49,6 +49,13 @@ hash_of() {
   md5sum "$1" | awk '{print $1}'
 }
 
+# Через временный файл: обрыв посреди копирования не оставит половину конфига,
+# на которой сервис поднимется после перезагрузки.
+restore_backup() {
+  cp -p "$BAK" "$CFG.rollback"
+  mv -f "$CFG.rollback" "$CFG"
+}
+
 OLD_HASH="$(hash_of "$CFG")"
 
 # Копия последнего конфига до сборки - к ней откатываемся, если новый не пройдет
@@ -99,7 +106,7 @@ fi
 if [[ -x "$MIHOMO_BIN" ]]; then
   if ! TEST_OUT="$("$MIHOMO_BIN" -t -d "$CFG_DIR" -f "$CFG" 2>&1)"; then
     if [[ -f "$BAK" ]]; then
-      cp -p "$BAK" "$CFG"
+      restore_backup
       fail "новый config.yaml не прошел mihomo -t, откатился на предыдущий: ${TEST_OUT//$'\n'/ | }"
     fi
     fail "новый config.yaml не прошел mihomo -t, откатывать не на что: ${TEST_OUT//$'\n'/ | }"
@@ -173,7 +180,7 @@ then
     # следующий прогон соберет то же самое, увидит совпадение хэшей и НЕ
     # повторит PUT - правка молча зависнет до следующего изменения подписки.
     if [[ -f "$BAK" ]]; then
-      cp -p "$BAK" "$CFG"
+      restore_backup
       fail "PUT /configs не прошел и API не отвечает, config.yaml откачен - следующий прогон повторит попытку"
     fi
     fail "PUT /configs не прошел и API не отвечает, откатывать не на что"
