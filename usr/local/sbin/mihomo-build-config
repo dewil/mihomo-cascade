@@ -122,7 +122,8 @@ def _download_subscription(url: str) -> bytes:
             check=True,
         )
     except subprocess.CalledProcessError as e:
-        print(f"Не удалось скачать подписку: {e}", file=sys.stderr)
+        # Без текста исключения: в нем команда целиком, вместе с URL подписки.
+        print(f"Не удалось скачать подписку: curl вернул код {e.returncode}", file=sys.stderr)
         sys.exit(1)
     try:
         return tmp.read_bytes()

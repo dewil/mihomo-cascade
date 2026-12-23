@@ -126,6 +126,8 @@ if cmd in ('is-enabled','is-active'):
                                   capture_output=True, text=True, timeout=10)
         self.assertEqual(0, disabled.returncode, disabled.stdout + disabled.stderr)
         (self.root / 'systemctl.log').write_text('')
+        # Update mode requires a successful build; there is no network here.
+        self.executable(self.source / 'usr/local/sbin/mihomo-build-config', 'pass\n')
         self.install()
         self.assertEqual([], self.enable_calls())
         self.assertFalse((self.root / 'update-enabled').exists())
