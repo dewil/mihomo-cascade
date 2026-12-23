@@ -19,7 +19,13 @@ StateDirectoryMode=0750
 # Путь к ln абсолютный не по выбору: systemd не ищет ExecStartPre по PATH.
 # На всех нодах парка это /usr/bin/ln (проверено 22.09.2026, ru/ru2/ru3).
 ExecStartPre=+/usr/bin/ln -sfnT /var/lib/mihomo/cache.db /etc/mihomo/cache.db
-ExecStartPre=+/usr/local/sbin/mihomo-build-config
+# "-": отказ сборщика (нет сети при загрузке, усохшая подписка - код 3) не должен
+# оставлять ноду без прокси, пока есть прежний config.yaml. Проверка ниже - без
+# "-": без config.yaml (первая установка) старт по-прежнему явно падает.
+# Таймаут префиксом "-" не гасится, поэтому он с запасом над лимитами curl.
+ExecStartPre=-+/usr/local/sbin/mihomo-build-config
+ExecStartPre=/usr/bin/test -s /etc/mihomo/config.yaml
+TimeoutStartSec=300
 ExecStart=/usr/local/bin/mihomo -d /etc/mihomo
 # always, а не on-failure: при ЧИСТОМ выходе (SIGTERM от чужого скрипта, ручной
 # kill, промах pkill по шаблону) systemd считает остановку штатной и ноду обратно
