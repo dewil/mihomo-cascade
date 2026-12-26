@@ -21,6 +21,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+import urllib.request
 from urllib.parse import quote
 
 import yaml
@@ -45,7 +47,13 @@ SPECIAL = ['RU-1 smart node (12.3GB) [a+b]*?$^|\\',
            'RU-4 smart node',
            'RU-4 smart node - 12.3GB',
            'RU-5 smart node',
-           'RU-5 SMART NODE']
+           'RU-5 SMART NODE',
+           # One name is the end of the other: an unanchored start would match both.
+           'RU-6 smart node',
+           'XRU-6 smart node']
+# Line and tab separators inside names (regexp2 and Python treat them differently).
+WHITESPACE = ['RU-7\u0085a smart node', 'RU-8\u2028a smart node',
+              'RU-9\u2029a smart node', 'RU-10\ta smart node']
 
 _VERSION_SHOWN = set()
 
@@ -72,6 +80,18 @@ def contract_yaml(data):
     return ''.join(f'{key}: {json.dumps(value)}\n' if key in collections
                    else yaml.safe_dump({key: value}, sort_keys=False)
                    for key, value in data.items())
+
+
+def built_names(cfg, names):
+    """Subscription names as the builder writes them to proxies, in input order.
+
+    The builder turns U+0085 into a space (pre-existing, same for proxies and
+    payload); the other separators must survive unchanged.
+    """
+    have = {p['name'] for p in cfg['proxies']}
+    out = [n if n in have else n.replace('\u0085', ' ') for n in names]
+    assert set(out) <= have, (sorted(have), out)
+    return out
 
 
 def mihomo_bin():
@@ -348,6 +368,20 @@ class SinglePayload(Base):
                     self.assertEqual([node], hits, f'expression {i}: {expr!r}')
             self.assertEqual(SPECIAL, self.members(cfg, g), name)
 
+    def test_FR_SP_04_whitespace_names_match_exactly_one(self):
+        """FR-SP-04: U+0085, U+2028, U+2029 and tab inside a name stay exact."""
+        _, _, cfg = self.build(subscription(WHITESPACE))
+        names = built_names(cfg, WHITESPACE)
+        payload = self.payload_names(cfg)
+        self.assertEqual(sorted(names), sorted(payload))
+        for name, g in self.svc(cfg).items():
+            exprs = self.expressions(g)
+            self.assertEqual(len(names), len(exprs), name)
+            for expr, node in zip(exprs, names):
+                with self.subTest(service=name, node=node):
+                    self.assertEqual([node], [n for n in payload if re.search(expr, n)])
+            self.assertEqual(names, self.members(cfg, g), name)
+
     def test_FR_SP_04_backtick_is_escaped(self):
         """FR-SP-04: backticks in a name are written as \\x60, never raw."""
         _, _, cfg = self.build(subscription(SPECIAL))
@@ -477,20 +511,25 @@ class RealMihomo(Base):
         self.validate(base)
 
     # FR-SP-09: a local TCP server stands in for a node, accepts and stays silent.
-    def count_connections(self, builder, window=3.0):
-        nodes = [SilentNode() for _ in range(2)]
+    def start_mihomo(self, builder, names, services):
+        """Build for silent local nodes and start mihomo with a free API port.
+
+        Returns (base, api_port, nodes). Generated proxies and groups are kept;
+        only what would bind fixed ports is replaced.
+        """
+        nodes = [SilentNode() for _ in names]
         for node in nodes:
             self.addCleanup(node.close)
-        sub = [('127.0.0.1', SMART[i], nodes[i].port) for i in range(2)]
-        base = self.prepare(sub, services=SERVICES4)
+        sub = [('127.0.0.1', n, node.port) for n, node in zip(names, nodes)]
+        base = self.prepare(sub, services=services)
         r = self.run_builder(builder, base)
         self.assertEqual(0, r.returncode, r.stderr)
         cfg = yaml.safe_load((base / 'config.yaml').read_bytes())
-        # Keep the generated proxies and groups; drop what would bind fixed ports.
-        for key in ('socks-port', 'listeners', 'tun', 'sniffer', 'dns', 'secret',
-                    'external-controller'):
+        for key in ('socks-port', 'listeners', 'tun', 'sniffer', 'dns', 'secret'):
             cfg.pop(key, None)
+        api = free_port()
         cfg['mixed-port'] = free_port()
+        cfg['external-controller'] = f'127.0.0.1:{api}'
         run_cfg = base / 'run.yaml'
         run_cfg.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False))
         home = base.parent / 'home'
@@ -500,9 +539,65 @@ class RealMihomo(Base):
         proc = subprocess.Popen([self.binary, '-d', str(home), '-f', str(run_cfg)],
                                 stdout=log, stderr=subprocess.STDOUT)
         self.addCleanup(stop_process, proc)
+        self.proc, self.log_path = proc, base.parent / 'mihomo.log'
+        return base, api, nodes
+
+    def count_connections(self, builder, window=3.0):
+        _, _, nodes = self.start_mihomo(builder, SMART, SERVICES4)
         time.sleep(window)
-        self.assertIsNone(proc.poll(), (base.parent / 'mihomo.log').read_text())
+        self.assertIsNone(self.proc.poll(), self.log_path.read_text())
         return [node.count for node in nodes]
+
+    @staticmethod
+    def api_get(port, path):
+        url = f'http://127.0.0.1:{port}{path}'
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return json.load(resp)
+
+    def live_groups(self, api, services):
+        """Return {group: members} as mihomo reports them.
+
+        The controller can answer before the configuration is applied, so poll
+        until every expected group is listed (or give up and report what is there).
+        """
+        deadline = time.time() + 15
+        while True:
+            self.assertIsNone(self.proc.poll(), self.log_path.read_text())
+            out = {}
+            try:
+                for name, item in self.api_get(api, '/proxies')['proxies'].items():
+                    if 'all' in item:
+                        out[name] = self.api_get(
+                            api, '/proxies/' + urllib.parse.quote(name, safe=''))['all']
+            except OSError:
+                out = {}
+            if all(s in out for s in services) or time.time() > deadline:
+                return out
+            time.sleep(0.2)
+
+    def assert_live_members(self, names, services):
+        """Every svc-* group lists exactly `names` in order; COMPATIBLE nowhere."""
+        _, api, _ = self.start_mihomo(BUILDER, names, services)
+        live = self.live_groups(api, services)
+        for service in services:
+            with self.subTest(service=service):
+                self.assertEqual(names, live.get(service))
+        for group, members in live.items():
+            with self.subTest(group=group):
+                self.assertNotIn('COMPATIBLE', members)
+
+    def test_FR_SP_01_live_members_four_services(self):
+        """FR-SP-01: mihomo reports the group members of the FR-SP-01 input."""
+        self.assert_live_members(SMART, SERVICES4)
+
+    def test_FR_SP_04_live_members_special_names(self):
+        """FR-SP-04: mihomo reports each special-name group in expression order."""
+        self.assert_live_members(SPECIAL, SERVICES)
+
+    def test_FR_SP_04_live_members_whitespace_names(self):
+        """FR-SP-04: names with U+0085, U+2028, U+2029 and a tab resolve exactly."""
+        _, _, cfg = self.build(subscription(WHITESPACE))
+        self.assert_live_members(built_names(cfg, WHITESPACE), SERVICES)
 
     def test_FR_SP_09_reference_opens_one_connection_per_group(self):
         """FR-SP-09: the reference builder gives four connections per node."""
