@@ -109,6 +109,23 @@ class Base(unittest.TestCase):
         return {n: g for n, g in Base.groups(cfg).items() if n.startswith('svc-')}
 
     @staticmethod
+    def members(cfg, group):
+        """Group members: `proxies`, or what the provider hands out by `filter`.
+
+        With `use` the names come from the provider payload, one expression per
+        node (backtick-separated), in the order of the expressions.
+        """
+        if 'use' not in group:
+            return group['proxies']
+        payload = [p['name'] for name in group['use']
+                   for p in cfg['proxy-providers'][name]['payload']]
+        out = []
+        for expr in group['filter'].split('`'):
+            rx = re.compile(expr)
+            out += [n for n in payload if rx.search(n) and n not in out]
+        return out
+
+    @staticmethod
     def node_groups(cfg):
         return {n: g for n, g in Base.groups(cfg).items() if n.startswith('node-')}
 
@@ -117,7 +134,7 @@ class Base(unittest.TestCase):
         self.assertEqual({'svc-de21', 'svc-de147'}, set(svc))
         for n, g in svc.items():
             self.assertEqual('select', g['type'], n)
-            self.assertEqual(['REJECT'], g['proxies'], n)
+            self.assertEqual(['REJECT'], self.members(cfg, g), n)
 
 
 SMART_SUB = [('ru.example', 'RU smart node'),
@@ -144,9 +161,9 @@ class SmartFallback(Base):
         in_config_order = [p['name'] for p in cfg['proxies'] if p['name'] in SMART_NAMES]
         for n, g in svc.items():
             self.assertEqual('fallback', g['type'], n)
-            self.assertEqual(SMART_NAMES, g['proxies'], n)
-            self.assertEqual(in_config_order, g['proxies'], n)
-            self.assertNotIn('REJECT', g['proxies'], n)
+            self.assertEqual(SMART_NAMES, self.members(cfg, g), n)
+            self.assertEqual(in_config_order, self.members(cfg, g), n)
+            self.assertNotIn('REJECT', self.members(cfg, g), n)
             self.assertIn('gstatic', g['url'], n)
             self.assertEqual(30, g['interval'], n)
             self.assertEqual(5000, g['timeout'], n)
@@ -170,7 +187,7 @@ class SmartFallback(Base):
         # expected order is the SUBSCRIPTION order, taken before that sort.
         for n, g in svc.items():
             self.assertEqual('fallback', g['type'], n)
-            self.assertEqual(ORDERED_SMART, g['proxies'], n)
+            self.assertEqual(ORDERED_SMART, self.members(cfg, g), n)
     def test_FR_SMARTFB_01_s6_udp_rule_targets_smart_fallback(self):
         """FR-SMARTFB-01 (S-6): foreign-UDP local rule on svc-de147 hits the smart fallback."""
         _, _, _, cfg = self.build(SMART_SUB, local=[UDP_RULE])
@@ -178,7 +195,7 @@ class SmartFallback(Base):
         self.assertEqual(1, len(rule), cfg['rules'])
         g = self.groups(cfg)['svc-de147']
         self.assertEqual('fallback', g['type'])
-        self.assertEqual(SMART_NAMES, g['proxies'])
+        self.assertEqual(SMART_NAMES, self.members(cfg, g))
 
     def test_FR_SMARTFB_02_marker_case_insensitive_suffix_and_flag(self):
         """FR-SMARTFB-02: case-insensitive, traffic suffix, flag before the name."""
@@ -191,8 +208,8 @@ class SmartFallback(Base):
         self.assertEqual(3, len(expected))
         for n, g in self.svc_groups(cfg).items():
             self.assertEqual('fallback', g['type'], n)
-            self.assertEqual(expected, g['proxies'], n)
-            self.assertNotIn('RU2 node', g['proxies'], n)
+            self.assertEqual(expected, self.members(cfg, g), n)
+            self.assertNotIn('RU2 node', self.members(cfg, g), n)
 
     def test_FR_SMARTFB_02_non_smart_names_do_not_count(self):
         """FR-SMARTFB-02: names matching only loosely are not smart -> REJECT as before."""
@@ -230,7 +247,7 @@ class SmartFallback(Base):
                 self.assertNotIn('routed via smart nodes', r.stderr)
                 for g in self.svc_groups(cfg).values():
                     for smart in SMART_NAMES:
-                        self.assertNotIn(smart, g['proxies'])
+                        self.assertNotIn(smart, self.members(cfg, g))
 
     def test_FR_SMARTFB_05_partial_cascade_no_smart_mixed_in(self):
         """FR-SMARTFB-05 (S-4): one service has its node, the other has none -> REJECT, no smart."""
@@ -242,7 +259,7 @@ class SmartFallback(Base):
         self.assertIn('DE de21 node', svc['svc-de21']['proxies'])
         for g in svc.values():
             for smart in SMART_NAMES:
-                self.assertNotIn(smart, g['proxies'])
+                self.assertNotIn(smart, self.members(cfg, g))
         self.assertIn('service svc-de147 has no available node', r.stderr)
         self.assertNotIn('routed via smart nodes', r.stderr)
         _, ref_text, _ = self.reference(sub)
@@ -270,7 +287,7 @@ class SmartFallback(Base):
         sub_names = {n for _, n in SMART_SUB}
         self.assertEqual(sub_hosts, {p['server'] for p in cfg['proxies']})
         for g in self.svc_groups(cfg).values():
-            self.assertTrue(set(g['proxies']) <= sub_names, g['proxies'])
+            self.assertTrue(set(self.members(cfg, g)) <= sub_names, self.members(cfg, g))
         for host in CASCADE_HOSTS.values():
             self.assertNotIn(host, text)
             self.assertNotIn(host, r.stderr)
@@ -285,7 +302,7 @@ class SmartFallback(Base):
         self.assertFalse(names & {'svc-de21', 'GLOBAL', 'REJECT'})
         for n, g in self.svc_groups(cfg).items():
             self.assertEqual('fallback', g['type'], n)
-            self.assertEqual(SMART_NAMES, g['proxies'], n)
+            self.assertEqual(SMART_NAMES, self.members(cfg, g), n)
 
     def test_FR_SMARTFB_04_dropped_cascade_row_still_counts_as_cascade_present(self):
         """FR-SMARTFB-04: a cascade-matching row dropped for a reserved name still means
@@ -315,7 +332,7 @@ class SmartFallback(Base):
         known = {p['name'] for p in cfg['proxies']} | set(self.groups(cfg)) | {
             'DIRECT', 'REJECT'}
         for g in cfg['proxy-groups']:
-            self.assertTrue(set(g['proxies']) <= known, g['name'])
+            self.assertTrue(set(self.members(cfg, g)) <= known, g['name'])
         for rule in cfg['rules']:
             target = rule.rsplit(',', 1)[-1]
             if target.startswith(('svc-', 'node-')):
