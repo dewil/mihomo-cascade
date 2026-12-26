@@ -11,6 +11,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -111,16 +112,51 @@ class Base(unittest.TestCase):
     def groups(cfg):
         return {g['name']: g for g in cfg['proxy-groups']}
 
-    def assert_unchanged(self, sub, **kwargs):
+    @staticmethod
+    def members(cfg, group):
+        """Group members: `proxies`, or what the provider hands out by `filter`.
+
+        With `use` the names come from the provider payload, one expression per
+        node (backtick-separated), in the order of the expressions.
+        """
+        if 'use' not in group:
+            return group['proxies']
+        payload = [p['name'] for name in group['use']
+                   for p in cfg['proxy-providers'][name]['payload']]
+        out = []
+        for expr in group['filter'].split('`'):
+            rx = re.compile(expr)
+            out += [n for n in payload if rx.search(n) and n not in out]
+        return out
+
+    def listed_view(self, cfg):
+        """Config with provider groups rewritten to plain `proxies` lists."""
+        view = copy.deepcopy(cfg)
+        for group in view['proxy-groups']:
+            if 'use' in group:
+                group['proxies'] = self.members(cfg, group)
+                del group['use'], group['filter']
+        view.pop('proxy-providers', None)
+        return view
+
+    def assert_unchanged(self, sub, smart=False, **kwargs):
         current = self.prepare(sub, **kwargs)
         reference = self.prepare(sub, **kwargs)
         result = self.run_builder(BUILDER, current)
         before = self.run_builder(self.reference_builder, reference)
         self.assertEqual(before.returncode, result.returncode, result.stderr)
         self.assertEqual(0, before.returncode, before.stderr)
-        for name in ('config.yaml', 'build-state.json'):
-            self.assertEqual((reference / name).read_bytes(),
-                             (current / name).read_bytes(), name)
+        self.assertEqual((reference / 'build-state.json').read_bytes(),
+                         (current / 'build-state.json').read_bytes())
+        if smart:
+            # Smart mode moves members into a provider (single-probe spec); the
+            # reference lists them in `proxies`. Compare the same content.
+            self.assertEqual(
+                yaml.safe_load((reference / 'config.yaml').read_bytes()),
+                self.listed_view(yaml.safe_load((current / 'config.yaml').read_bytes())))
+        else:
+            self.assertEqual((reference / 'config.yaml').read_bytes(),
+                             (current / 'config.yaml').read_bytes(), 'config.yaml')
         return yaml.safe_load((current / 'config.yaml').read_bytes())
 
 
@@ -132,7 +168,7 @@ class SmartReserve(Base):
         self.assertEqual(set(SERVICES), {n for n in groups if n.startswith('svc-')})
         for name in SERVICES:
             with self.subTest(service=name):
-                self.assertEqual(EXPECTED[name], groups[name]['proxies'])
+                self.assertEqual(EXPECTED[name], self.members(cfg, groups[name]))
 
     def test_FR_SR_01_fallback_parameters_unchanged(self):
         """FR-SR-01: fallback type and health-check settings stay unchanged."""
@@ -151,7 +187,7 @@ class SmartReserve(Base):
         _, _, cfg = self.build(subscription(
             ['RU-4 tunnel DE', 'RU-3 tunnel DE', 'RU-1 smart node']))
         self.assertEqual(['RU-1 smart node', 'RU-4 tunnel DE', 'RU-3 tunnel DE'],
-                         self.groups(cfg)['svc-de21']['proxies'])
+                         self.members(cfg, self.groups(cfg)['svc-de21']))
 
     def test_FR_SR_03_recognized_tunnels(self):
         """FR-SR-03: case, traffic suffix and matching leading flag are accepted."""
@@ -160,7 +196,7 @@ class SmartReserve(Base):
             with self.subTest(name=name):
                 _, _, cfg = self.build(subscription(['RU-1 smart node', name]))
                 self.assertEqual(['RU-1 smart node', name],
-                                 self.groups(cfg)['svc-de21']['proxies'])
+                                 self.members(cfg, self.groups(cfg)['svc-de21']))
 
     def test_FR_SR_03_rejected_tunnel_names(self):
         """FR-SR-03: loose matches, other exits and mismatched flags are excluded."""
@@ -169,24 +205,24 @@ class SmartReserve(Base):
                  '🇸🇪 RU-3 tunnel DE', 'DE plain node']
         _, _, cfg = self.build(subscription(['RU-1 smart node'] + names))
         groups = self.groups(cfg)
-        self.assertEqual(['RU-1 smart node'], groups['svc-de21']['proxies'])
-        self.assertEqual(['RU-1 smart node'], groups['svc-mail']['proxies'])
+        self.assertEqual(['RU-1 smart node'], self.members(cfg, groups['svc-de21']))
+        self.assertEqual(['RU-1 smart node'], self.members(cfg, groups['svc-mail']))
         for service in SERVICES:
-            self.assertNotIn('🇸🇪 RU-3 tunnel DE', groups[service]['proxies'])
+            self.assertNotIn('🇸🇪 RU-3 tunnel DE', self.members(cfg, groups[service]))
 
     def test_FR_SR_03_dual_marker_once_among_smart_nodes(self):
         """FR-SR-03: a row with both markers remains smart, with no second copy."""
         names = ['RU-1 smart node', 'RU-3 tunnel DE smart node', 'RU-2 smart node']
         _, _, cfg = self.build(subscription(names))
         for service in SERVICES:
-            self.assertEqual(names, self.groups(cfg)[service]['proxies'])
+            self.assertEqual(names, self.members(cfg, self.groups(cfg)[service]))
 
     def test_FR_SR_03_duplicate_tunnel_name(self):
         """FR-SR-03: duplicate subscription names contribute a single reserve."""
         _, _, cfg = self.build(subscription(
             ['RU-1 smart node', 'RU-3 tunnel DE', 'RU-3 tunnel DE']))
         self.assertEqual(['RU-1 smart node', 'RU-3 tunnel DE'],
-                         self.groups(cfg)['svc-de21']['proxies'])
+                         self.members(cfg, self.groups(cfg)['svc-de21']))
 
     def test_FR_SR_03_service_country_boundaries(self):
         """FR-SR-03: digit, hyphen or end delimit a country; no ISO lookup."""
@@ -202,15 +238,15 @@ class SmartReserve(Base):
                     expected += [names[1]]
                 elif service == 'svc-zz1':
                     expected += [names[2]]
-                self.assertEqual(expected, groups[service]['proxies'])
+                self.assertEqual(expected, self.members(cfg, groups[service]))
 
     def test_FR_SR_04_a_smart_without_tunnels(self):
         """FR-SR-04(a): smart-only output is byte-identical to the reference."""
-        self.assert_unchanged(subscription(SMART))
+        self.assert_unchanged(subscription(SMART), smart=True)
 
     def test_FR_SR_04_b_tunnels_without_matching_services(self):
         """FR-SR-04(b): unrelated country reserves do not change output."""
-        self.assert_unchanged(subscription(SMART + ['RU-3 tunnel PL']))
+        self.assert_unchanged(subscription(SMART + ['RU-3 tunnel PL']), smart=True)
 
     def test_FR_SR_04_c_cascade_present(self):
         """FR-SR-04(c): cascade mode stays byte-identical."""
@@ -227,7 +263,7 @@ class SmartReserve(Base):
 
     def test_FR_SR_04_e_services_without_country(self):
         """FR-SR-04(e): service names without country keep the old output."""
-        self.assert_unchanged(subscription(SMART + ['RU-3 tunnel MA']),
+        self.assert_unchanged(subscription(SMART + ['RU-3 tunnel MA']), smart=True,
                               services=('svc-mail', 'svc-x'))
 
     def test_FR_SR_04_f_smart_fallback_inputs(self):
@@ -249,34 +285,36 @@ class SmartReserve(Base):
         udp_rule = ('AND,((NETWORK,UDP),(NOT,((DST-PORT,443))),(NOT,((DST-PORT,53))),'
                     '(NOT,((DST-PORT,123))),(NOT,((GEOIP,LAN))),(NOT,((GEOIP,RU)))),'
                     'svc-de147')
+        # The flag marks smart mode: members move into a provider there.
         cases = [
-            ('smart', smart, ()),
+            ('smart', smart, (), True),
             ('ordered', subscription(['ZZ smart node', 'PL plain node', 'MM smart node',
-                                      'QQ plain node', 'AA smart node']), ()),
-            ('local UDP', smart, (udp_rule,)),
+                                      'QQ plain node', 'AA smart node']), (), True),
+            ('local UDP', smart, (udp_rule,), True),
             ('smart markers', subscription(['RU A SMART NODE', 'RU B Smart Node - 12.3GB',
-                                            '🇷🇺 ru c smart node', 'RU2 node']), ()),
+                                            '🇷🇺 ru c smart node', 'RU2 node']), (), True),
             ('non-smart markers', subscription(['RU2 node', 'RU smartnode', 'RU smart nodes',
-                                                'RU smart-node', 'RU xsmart node']), ()),
-            ('plain', subscription(['RU a node', 'PL b node']), ()),
-            ('cascade', cascade, ()),
-            ('cascade and smart', cascade + smart, ()),
-            ('cascade and plain', cascade + smart[3:], ()),
-            ('partial cascade', cascade[:1] + smart, ()),
-            ('plain subset', smart[3:], ()),
-            ('reserved names', smart + subscription(['svc-de21', 'GLOBAL', 'REJECT']), ()),
-            ('dropped cascade', [(cascade[0][0], 'svc-de21')] + smart[:1], ()),
-            ('duplicate cascade', smart[:1] + [(cascade[0][0], 'RU smart node')], ()),
+                                                'RU smart-node', 'RU xsmart node']), (), False),
+            ('plain', subscription(['RU a node', 'PL b node']), (), False),
+            ('cascade', cascade, (), False),
+            ('cascade and smart', cascade + smart, (), False),
+            ('cascade and plain', cascade + smart[3:], (), False),
+            ('partial cascade', cascade[:1] + smart, (), False),
+            ('plain subset', smart[3:], (), False),
+            ('reserved names', smart + subscription(['svc-de21', 'GLOBAL', 'REJECT']), (),
+             True),
+            ('dropped cascade', [(cascade[0][0], 'svc-de21')] + smart[:1], (), False),
+            ('duplicate cascade', smart[:1] + [(cascade[0][0], 'RU smart node')], (), False),
         ]
-        for label, sub, local in cases:
+        for label, sub, local, is_smart in cases:
             with self.subTest(case=label):
-                self.assert_unchanged(sub, rules=rules, local=local)
+                self.assert_unchanged(sub, smart=is_smart, rules=rules, local=local)
 
     def test_FR_SR_05_only_service_member_lists_change(self):
         """FR-SR-05: all other config data and state remain identical."""
         _, base, cfg = self.build()
         _, ref_base, ref = self.build(builder=self.reference_builder)
-        current = copy.deepcopy(cfg)
+        current = self.listed_view(cfg)
         groups = self.groups(current)
         before = self.groups(ref)
         for service in SERVICES:
@@ -309,7 +347,7 @@ class SmartReserve(Base):
         self.assertTrue(skipped(ref_r.stderr), ref_r.stderr)
         self.assertEqual(skipped(ref_r.stderr), skipped(r.stderr))
         self.assertEqual(EXPECTED['svc-de21'],
-                         self.groups(cfg)['svc-de21']['proxies'])
+                         self.members(cfg, self.groups(cfg)['svc-de21']))
 
     def test_FR_SR_07_shrink_guard_and_override(self):
         """FR-SR-07: shrink returns 3 without override and succeeds with it."""

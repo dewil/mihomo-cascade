@@ -1367,6 +1367,15 @@ def _smart_members(service, smart, tunnels):
     return list(smart) + [name for name, country in tunnels if match and country == match[1]]
 
 
+_SMART_PROVIDER = "cascade-smart"
+
+
+def _exact_filter(names):
+    """mihomo group filter: one exact pattern per name, "`" separates patterns and keeps the order."""
+    return "`".join("^" + re.sub(r"[\\.+*?()|\[\]{}^$]", r"\\\g<0>", name).replace("`", r"\x60") + "$"
+                    for name in names)
+
+
 def _has_cascade_row(proxies, data):
     """True if any row (even one later skipped) matches a cascade-node selector."""
     return any(selector["server"].lower() == proxy["server"].lower()
@@ -1398,6 +1407,8 @@ def _build_v3(proxies, data, rules, smart=(), tunnels=()):
               f"smart nodes ({len(data['cascade-services'])})", file=sys.stderr)
     blocks = []
     groups = set()
+    shared = set()  # smart mode: nodes of all svc-* groups, probed once by the provider
+    probe_opts = "interval: 30\n    timeout: 5000\n    lazy: false\n"
 
     def emit(name, names, *, probe=False):
         groups.add(name)
@@ -1409,7 +1420,15 @@ def _build_v3(proxies, data, rules, smart=(), tunnels=()):
             kind = "url-test" if probe else "fallback"
             health = "    url: https://www.gstatic.com/generate_204\n"
             health += ("    interval: 600\n" if probe else
-                       "    interval: 30\n    timeout: 5000\n    lazy: false\n")
+                       "    " + probe_opts)
+            if smart_mode and not probe:
+                # Every group with its own list runs its own probe. Several probes open several
+                # identical TLS handshakes at once, and some ISPs then drop TLS to that node.
+                shared.update(names)
+                blocks.append(f"  - name: {name}\n    type: {kind}\n{health}    use:\n"
+                              f"      - {_SMART_PROVIDER}\n    filter: "
+                              + json.dumps(_exact_filter(names), ensure_ascii=False) + "\n")
+                return
         blocks.append(f"  - name: {name}\n    type: {kind}\n" + health + "    proxies:\n"
                       + "".join("      - " + json.dumps(n, ensure_ascii=False) + "\n" for n in names))
 
@@ -1425,7 +1444,14 @@ def _build_v3(proxies, data, rules, smart=(), tunnels=()):
                       lambda match: f"\\u{ord(match[0]):04x}",
                       json.dumps(rule, ensure_ascii=False))
 
-    generated = (_dump_clash_proxies(proxies) + "\nproxy-groups:\n" + "\n".join(blocks)
+    provider = ""
+    if shared:
+        payload = _dump_clash_proxies([p for p in proxies if p["name"] in shared])
+        payload = "".join(f"    {line}\n" for line in payload.split("\n")[1:-1])
+        provider = (f"\nproxy-providers:\n  {_SMART_PROVIDER}:\n    type: inline\n    health-check:\n"
+                    "      enable: true\n      url: https://www.gstatic.com/generate_204\n      "
+                    + probe_opts.replace("\n    ", "\n      ") + "    payload:\n" + payload)
+    generated = (_dump_clash_proxies(proxies) + provider + "\nproxy-groups:\n" + "\n".join(blocks)
                  + "\nrules:\n" + "".join("  - " + quote_rule(r) + "\n" for r in rules))
     return generated, groups
 
